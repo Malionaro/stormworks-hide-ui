@@ -156,7 +156,8 @@ std::atomic<std::uintptr_t> g_sim{0};
 // (the key hint under the centre) with + 0x2a10 c_ui_element_list_container and + 0x2a18 c_ui_vehicle_component_data_table. A detour runs
 // the game's update and then, while F6 hides the HUD, sets the circle's size to 0 (the old size comes back on F6 again) and the hint's
 // visible bytes to 0 - every frame after the game wrote them, before the frame is drawn. Each element's class is checked first.
-using WorldUi = void (*)(void*, void*, void*, void*);
+// five arguments: the fifth is a stack argument (0x84d734 stores it, 0x7aec76 reads [rbp + 0x60]); passing four crashed the game
+using WorldUi = void (*)(void*, void*, void*, void*, void*);
 WorldUi g_world_ui = nullptr;
 std::atomic<bool> g_hide_world{false};
 std::atomic<bool> g_hide_cross{true}, g_hide_hints{true};
@@ -195,8 +196,8 @@ void fix_world(std::uintptr_t sim) {
     }
 }
 
-void world_ui_detour(void* sim, void* a, void* b, void* c) {
-    g_world_ui(sim, a, b, c);
+void world_ui_detour(void* sim, void* a, void* b, void* c, void* d) {
+    g_world_ui(sim, a, b, c, d);
     const auto s = reinterpret_cast<std::uintptr_t>(sim);
     g_sim.store(s, std::memory_order_relaxed);
     if (s) fix_world(s);
