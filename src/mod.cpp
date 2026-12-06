@@ -8,6 +8,7 @@
 //
 // Not hidden: the crosshair and the version text (they are not in the HUD tree). Only the HUD of the game world (not the editors).
 
+#include "sw/hook.hpp"
 #include "sw/hud.hpp"
 #include "sw/input.hpp"
 #include "sw/mod.hpp"
@@ -15,7 +16,10 @@
 #include <windows.h>
 
 #include <cctype>
+#include <cstdio>
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -103,9 +107,55 @@ std::vector<sw::hud::Rule> rules_of(const std::string& file) {
     return rules;
 }
 
+// ---- probe (settings [probe] sprites=1): which code looks up which UI sprite by name, to find the crosshair (REPORT 3.324) ----
+// string_map_find_entry 0x1df300 (ui, mm_string* name): the name is a pointer at + 0 and a length at + 8. An entry hook records
+// (caller RVA, name); a new pair is logged once, every 5 s the pairs with their calls a second.
+constexpr std::uint32_t kRvaFindSprite = 0x1df300;
+std::mutex g_probe_lock;
+std::map<std::pair<std::uint32_t, std::string>, long long> g_probe;
+std::uintptr_t g_base = 0;
+
+void on_find(void*, void*) {
+    const auto* name = reinterpret_cast<const std::uint8_t*>(sw::Hook::arg(1));
+    const std::uintptr_t slot = sw::Hook::return_slot();
+    if (!name || !slot) return;
+    const char* text = *reinterpret_cast<const char* const*>(name);
+    const std::uint32_t len = *reinterpret_cast<const std::uint32_t*>(name + 8);
+    if (!text || len == 0 || len > 64) return;
+    const std::uintptr_t ret = *reinterpret_cast<const std::uintptr_t*>(slot);
+    const std::uint32_t rva = ret > g_base ? static_cast<std::uint32_t>(ret - g_base) : 0;
+    std::lock_guard<std::mutex> lock(g_probe_lock);
+    auto& n = g_probe[{rva, std::string(text, len)}];
+    if (n++ == 0) sw::mod::log("hide_ui probe: new - sprite \"%.*s\" looked up from 0x%x", static_cast<int>(len), text, rva);
+}
+
+void probe_report() {
+    std::lock_guard<std::mutex> lock(g_probe_lock);
+    std::string line;
+    for (auto& kv : g_probe) {
+        if (kv.second == 0) continue;
+        char part[128];
+        std::snprintf(part, sizeof part, " %s@0x%x %.0f/s;", kv.first.second.c_str(), kv.first.first, kv.second / 5.0);
+        line += part;
+        kv.second = 0;
+    }
+    if (!line.empty()) sw::mod::log("hide_ui probe 5s:%s", line.c_str());
+}
+
 }  // namespace
 
 void sw_mod_start() {
+    int probe = GetPrivateProfileIntA("probe", "sprites", -1, settings_file().c_str());   // an older settings.ini has no [probe]
+    if (probe < 0) probe = GetPrivateProfileIntA("probe", "sprites", 0, (folder() + "\\settings.default.ini").c_str());
+    if (probe != 0) {
+        g_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+        std::string why;
+        void* at = const_cast<void*>(sw::mod::rt().at_rva(kRvaFindSprite));
+        if (at && sw::Hook::install(at, &on_find, nullptr, why) == sw::HookStatus::ok)
+            sw::mod::log("hide_ui probe: sprite lookups are logged (settings [probe] sprites=0 turns it off)");
+        else
+            sw::mod::log("hide_ui probe: not installed - %s", why.c_str());
+    }
     if (!sw::hud::watch()) {
         sw::mod::log("hide_ui: the HUD of this game is not the one this was made for - off.");
         return;
@@ -114,7 +164,9 @@ void sw_mod_start() {
     sw::mod::log("hide_ui: %s hides the HUD, Ctrl+%s the elements chosen in %s.", text(file, "key", "f6").c_str(),
                  text(file, "key", "f6").c_str(), file.c_str());
     bool was = false;
+    int ticks = 0;
     while (sw::mod::sleep(50)) {
+        if (++ticks % 100 == 0) probe_report();
         file = settings_file();
         const int code = key_code(text(file, "key", "f6"));
         const bool now = down(code);
