@@ -12,11 +12,13 @@
 #include "sw/hud.hpp"
 #include "sw/input.hpp"
 #include "sw/mod.hpp"
+#include "sw/runtime.hpp"
 
 #include <windows.h>
 
 #include <cctype>
 #include <cstdio>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -142,9 +144,60 @@ void probe_report() {
     if (!line.empty()) sw::mod::log("hide_ui probe 5s:%s", line.c_str());
 }
 
+// ---- probe 2 (settings [probe] elements=1): the UI elements the world's UI update 0x7aec00 switches every frame (REPORT 3.325) ----
+// 0x7aec00 (rcx = the simulation, called once from 0x84d746) sets the visible byte (+ 0x1c) of elements held at simulation + 0x2a00 ..
+// + 0x2c80 ("photo mode off and <condition>"). The entry hook keeps rcx; every 2 s the elements there are listed with class, box and
+// visible byte, a line only when one changed. The crosshair is the one near the centre that stays visible when F6 hides the HUD.
+constexpr std::uint32_t kRvaWorldUi = 0x7aec00;
+std::atomic<std::uintptr_t> g_sim{0};
+void on_world_ui(void*, void*) { g_sim.store(static_cast<std::uintptr_t>(sw::Hook::arg(0)), std::memory_order_relaxed); }
+
+bool readable(std::uintptr_t p, std::size_t n) {
+    MEMORY_BASIC_INFORMATION mi{};
+    if (!p || VirtualQuery(reinterpret_cast<const void*>(p), &mi, sizeof mi) != sizeof mi || mi.State != MEM_COMMIT) return false;
+    if (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+    return p + n <= reinterpret_cast<std::uintptr_t>(mi.BaseAddress) + mi.RegionSize;
+}
+
+std::map<std::uint32_t, std::string> g_last;
+void elements_report() {
+    const std::uintptr_t sim = g_sim.load(std::memory_order_relaxed);
+    if (!sim || !readable(sim + 0x2a00, 0x280)) return;
+    auto& rt = sw::Runtime::get();
+    for (std::uint32_t off = 0x2a00; off < 0x2c80; off += 8) {
+        const std::uintptr_t e = *reinterpret_cast<const std::uintptr_t*>(sim + off);
+        std::string line;
+        if (e && readable(e, 0x20)) {
+            const std::string cls(rt.class_of(e));
+            if (!cls.empty()) {
+                const float* box = reinterpret_cast<const float*>(e + 8);
+                char buf[200];
+                std::snprintf(buf, sizeof buf, "%s x %.2f y %.2f w %.2f h %.2f visible %d", cls.c_str(), box[0], box[1], box[2], box[3],
+                              *reinterpret_cast<const std::uint8_t*>(e + 0x1c));
+                line = buf;
+            }
+        }
+        auto& last = g_last[off];
+        if (line != last) {
+            if (!line.empty()) sw::mod::log("hide_ui probe2: sim+0x%x %s", off, line.c_str());
+            last = line;
+        }
+    }
+}
+
 }  // namespace
 
 void sw_mod_start() {
+    bool probe2 = GetPrivateProfileIntA("probe", "elements", -1, settings_file().c_str()) == 1;
+    if (!probe2) probe2 = GetPrivateProfileIntA("probe", "elements", 0, (folder() + "\\settings.default.ini").c_str()) == 1;
+    if (probe2) {
+        std::string why;
+        void* at = const_cast<void*>(sw::mod::rt().at_rva(kRvaWorldUi));
+        if (at && sw::Hook::install(at, &on_world_ui, nullptr, why) == sw::HookStatus::ok)
+            sw::mod::log("hide_ui probe2: the elements of the world's UI update are logged when they change");
+        else
+            sw::mod::log("hide_ui probe2: not installed - %s", why.c_str());
+    }
     int probe = GetPrivateProfileIntA("probe", "sprites", -1, settings_file().c_str());   // an older settings.ini has no [probe]
     if (probe < 0) probe = GetPrivateProfileIntA("probe", "sprites", 0, (folder() + "\\settings.default.ini").c_str());
     if (probe != 0) {
@@ -167,6 +220,7 @@ void sw_mod_start() {
     int ticks = 0;
     while (sw::mod::sleep(50)) {
         if (++ticks % 100 == 0) probe_report();
+        if (ticks % 40 == 0) elements_report();
         file = settings_file();
         const int code = key_code(text(file, "key", "f6"));
         const bool now = down(code);
