@@ -45,11 +45,20 @@ std::string folder() {
     return slash == std::string::npos ? std::string(".") : s.substr(0, slash);
 }
 
+bool exists(const std::string& p) { return GetFileAttributesA(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+// SWML: next to the DLL. DeltaLauncher / swinject load a copy from %TEMP%, so there the folder <game>\mods\hide_ui is asked too.
 std::string settings_file() {
     const std::string dir = folder();
-    const std::string user = dir + "\\settings.ini";
-    if (GetFileAttributesA(user.c_str()) != INVALID_FILE_ATTRIBUTES) return user;
-    return dir + "\\settings.default.ini";
+    if (exists(dir + "\\settings.ini")) return dir + "\\settings.ini";
+    if (exists(dir + "\\settings.default.ini")) return dir + "\\settings.default.ini";
+    char exe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string game(exe);
+    game = game.substr(0, game.find_last_of("\\/"));
+    const std::string mine = game + "\\mods\\hide_ui";
+    if (exists(mine + "\\settings.ini")) return mine + "\\settings.ini";
+    return mine + "\\settings.default.ini";   // missing: the defaults below
 }
 
 std::string text(const std::string& file, const char* key, const char* fallback) {
@@ -92,20 +101,21 @@ bool down(int code) {
 struct Part {
     const char* key;
     const char* cls;
+    bool on;   // the default when the settings have no line (the same as settings.default.ini)
 };
 const Part kParts[] = {
-    {"clock", "c_ui_element_time_date_panel"},
-    {"notifications", "c_ui_element_notification_system"},
-    {"minimap_icon", "c_ui_element_minimap_notification_panel"},
-    {"money", "currency_display::c_ui_element_hud_interface"},
-    {"status_bars", "c_ui_element_hud_stats"},
-    {"tool_bar", "c_ui_element_inventory_bar"},
+    {"clock", "c_ui_element_time_date_panel", true},
+    {"notifications", "c_ui_element_notification_system", true},
+    {"minimap_icon", "c_ui_element_minimap_notification_panel", true},
+    {"money", "currency_display::c_ui_element_hud_interface", true},
+    {"status_bars", "c_ui_element_hud_stats", false},
+    {"tool_bar", "c_ui_element_inventory_bar", false},
 };
 
 std::vector<sw::hud::Rule> rules_of(const std::string& file) {
     std::vector<sw::hud::Rule> rules;
     for (const Part& p : kParts)
-        if (flag(file, p.key, false)) rules.push_back({p.cls, false, 0, 0});
+        if (flag(file, p.key, p.on)) rules.push_back({p.cls, false, 0, 0});
     return rules;
 }
 
