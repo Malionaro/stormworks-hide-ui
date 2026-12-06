@@ -196,13 +196,28 @@ void fix_world(std::uintptr_t sim) {
             g_cross_elem = 0;
         }
     }
-    if (hide && g_hide_hints.load(std::memory_order_relaxed)) {
-        const struct {
-            std::uint32_t off;
-            const char* cls;
-        } hints[] = {{0x2a08, "c_ui_element_capsule_tooltip"}, {0x2a10, "c_ui_element_list_container"}, {0x2a18, "c_ui_vehicle_component_data_table"}};
-        for (const auto& h : hints)
-            if (const std::uintptr_t e = elem_at(sim, h.off, h.cls)) *reinterpret_cast<std::uint8_t*>(e + 0x1c) = 0;
+    // The game switches the capsule every frame, but not the two elements inside it that hold the text: their visible byte is kept
+    // before it is set to 0 and written back when the HUD is shown (0.1.1: the text stayed away after the first F6).
+    const struct {
+        std::uint32_t off;
+        const char* cls;
+    } hints[] = {{0x2a08, "c_ui_element_capsule_tooltip"}, {0x2a10, "c_ui_element_list_container"}, {0x2a18, "c_ui_vehicle_component_data_table"}};
+    static std::uintptr_t held[3] = {};
+    static std::uint8_t kept[3] = {};
+    const bool hide_hints = hide && g_hide_hints.load(std::memory_order_relaxed);
+    for (int i = 0; i < 3; ++i) {
+        const std::uintptr_t e = elem_at(sim, hints[i].off, hints[i].cls);
+        if (hide_hints && e) {
+            auto* vis = reinterpret_cast<std::uint8_t*>(e + 0x1c);
+            if (held[i] != e) {
+                held[i] = e;
+                kept[i] = *vis;
+            }
+            *vis = 0;
+        } else if (held[i]) {
+            if (e == held[i] && i > 0) *reinterpret_cast<std::uint8_t*>(e + 0x1c) = kept[i];   // the capsule (i = 0) the game sets itself
+            held[i] = 0;
+        }
     }
 }
 
