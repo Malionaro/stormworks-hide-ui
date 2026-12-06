@@ -14,7 +14,7 @@ No photo mode, no frozen camera - walk, drive, fly and film without the interfac
   pause, scrolllock, tab, backquote). Changes apply at the next key press.
 * Client only - nobody else on a server needs the mod.
 
-**0.1.1-beta (in testing):** F6 also hides the crosshair and the key hints (settings `crosshair=`, `hints=`).
+**0.1.1-beta (in testing):** F6 also hides the key hints. The crosshair still shows (work in progress).
 (the settings section `[probe]` holds two measuring switches for that - leave them at 0).
 
 ## Install
