@@ -1,4 +1,4 @@
-# Hide UI without Photo Mode - 0.1.1-beta (in testing)
+# Hide UI - 0.1.1-beta (in testing)
 
 A Stormworks mod for the [SWML](https://github.com/kiVts/swml) mod loader: one key hides the in-game HUD while you keep playing.
 No photo mode, no frozen camera - walk, drive, fly and film without the interface in the way.
