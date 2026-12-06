@@ -150,7 +150,57 @@ void probe_report() {
 // visible byte, a line only when one changed. The crosshair is the one near the centre that stays visible when F6 hides the HUD.
 constexpr std::uint32_t kRvaWorldUi = 0x7aec00;
 std::atomic<std::uintptr_t> g_sim{0};
-void on_world_ui(void*, void*) { g_sim.store(static_cast<std::uintptr_t>(sw::Hook::arg(0)), std::memory_order_relaxed); }
+// ---- crosshair and key hints (0.1.1-beta; Test 88, REPORT 3.326) ----
+// The world's UI update 0x7aec00 (rcx = the simulation) owns, among others: + 0x2a00 c_ui_element_circle at the screen centre, 0.03 x
+// 0.03 (the crosshair; its visible byte reads 0 while it is drawn, so its size is what we change), + 0x2a08 c_ui_element_capsule_tooltip
+// (the key hint under the centre) with + 0x2a10 c_ui_element_list_container and + 0x2a18 c_ui_vehicle_component_data_table. A detour runs
+// the game's update and then, while F6 hides the HUD, sets the circle's size to 0 (the old size comes back on F6 again) and the hint's
+// visible bytes to 0 - every frame after the game wrote them, before the frame is drawn. Each element's class is checked first.
+using WorldUi = void (*)(void*, void*, void*, void*);
+WorldUi g_world_ui = nullptr;
+std::atomic<bool> g_hide_world{false};
+std::atomic<bool> g_hide_cross{true}, g_hide_hints{true};
+std::uintptr_t g_cross_elem = 0;   // the circle whose size we keep (game thread only)
+float g_cross_size[2] = {};
+std::atomic<bool> g_probe2{false};
+
+std::uintptr_t elem_at(std::uintptr_t sim, std::uint32_t off, const char* cls) {
+    const std::uintptr_t e = *reinterpret_cast<const std::uintptr_t*>(sim + off);
+    if (!e) return 0;
+    return sw::Runtime::get().class_of(e) == cls ? e : 0;
+}
+
+void fix_world(std::uintptr_t sim) {
+    const bool hide = g_hide_world.load(std::memory_order_relaxed);
+    if (const std::uintptr_t c = elem_at(sim, 0x2a00, "c_ui_element_circle")) {
+        float* wh = reinterpret_cast<float*>(c + 0x10);
+        if (hide && g_hide_cross.load(std::memory_order_relaxed)) {
+            if (g_cross_elem != c) {
+                g_cross_elem = c;
+                g_cross_size[0] = wh[0], g_cross_size[1] = wh[1];
+            }
+            wh[0] = 0, wh[1] = 0;
+        } else if (g_cross_elem == c) {
+            wh[0] = g_cross_size[0], wh[1] = g_cross_size[1];
+            g_cross_elem = 0;
+        }
+    }
+    if (hide && g_hide_hints.load(std::memory_order_relaxed)) {
+        const struct {
+            std::uint32_t off;
+            const char* cls;
+        } hints[] = {{0x2a08, "c_ui_element_capsule_tooltip"}, {0x2a10, "c_ui_element_list_container"}, {0x2a18, "c_ui_vehicle_component_data_table"}};
+        for (const auto& h : hints)
+            if (const std::uintptr_t e = elem_at(sim, h.off, h.cls)) *reinterpret_cast<std::uint8_t*>(e + 0x1c) = 0;
+    }
+}
+
+void world_ui_detour(void* sim, void* a, void* b, void* c) {
+    g_world_ui(sim, a, b, c);
+    const auto s = reinterpret_cast<std::uintptr_t>(sim);
+    g_sim.store(s, std::memory_order_relaxed);
+    if (s) fix_world(s);
+}
 
 bool readable(std::uintptr_t p, std::size_t n) {
     MEMORY_BASIC_INFORMATION mi{};
@@ -190,13 +240,15 @@ void elements_report() {
 void sw_mod_start() {
     bool probe2 = GetPrivateProfileIntA("probe", "elements", -1, settings_file().c_str()) == 1;
     if (!probe2) probe2 = GetPrivateProfileIntA("probe", "elements", 0, (folder() + "\\settings.default.ini").c_str()) == 1;
-    if (probe2) {
+    g_probe2 = probe2;
+    {
         std::string why;
         void* at = const_cast<void*>(sw::mod::rt().at_rva(kRvaWorldUi));
-        if (at && sw::Hook::install(at, &on_world_ui, nullptr, why) == sw::HookStatus::ok)
-            sw::mod::log("hide_ui probe2: the elements of the world's UI update are logged when they change");
+        if (at && sw::Hook::install_detour(at, reinterpret_cast<void*>(&world_ui_detour), reinterpret_cast<void**>(&g_world_ui), why) ==
+                      sw::HookStatus::ok)
+            sw::mod::log("hide_ui: F6 also hides the crosshair and the key hints%s", probe2 ? " (probe2: elements logged when they change)" : "");
         else
-            sw::mod::log("hide_ui probe2: not installed - %s", why.c_str());
+            sw::mod::log("hide_ui: the crosshair and the key hints stay - %s", why.c_str());
     }
     int probe = GetPrivateProfileIntA("probe", "sprites", -1, settings_file().c_str());   // an older settings.ini has no [probe]
     if (probe < 0) probe = GetPrivateProfileIntA("probe", "sprites", 0, (folder() + "\\settings.default.ini").c_str());
@@ -220,7 +272,7 @@ void sw_mod_start() {
     int ticks = 0;
     while (sw::mod::sleep(50)) {
         if (++ticks % 100 == 0) probe_report();
-        if (ticks % 40 == 0) elements_report();
+        if (ticks % 40 == 0 && g_probe2.load()) elements_report();
         file = settings_file();
         const int code = key_code(text(file, "key", "f6"));
         const bool now = down(code);
@@ -234,6 +286,9 @@ void sw_mod_start() {
             continue;
         }
         sw::hud::hide_all(!sw::hud::hidden_all());
+        g_hide_cross = flag(file, "crosshair", true);
+        g_hide_hints = flag(file, "hints", true);
+        g_hide_world = sw::hud::hidden_all();
         sw::mod::log("hide_ui: the HUD is %s.", sw::hud::hidden_all() ? "hidden" : "shown");
     }
     sw::hud::stop();

@@ -1,4 +1,4 @@
-# Hide UI without Photo Mode - 0.1.0-beta
+# Hide UI without Photo Mode - 0.1.1-beta (in testing)
 
 A Stormworks mod for the [SWML](https://github.com/kiVts/swml) mod loader: one key hides the in-game HUD while you keep playing.
 No photo mode, no frozen camera - walk, drive, fly and film without the interface in the way.
@@ -14,7 +14,7 @@ No photo mode, no frozen camera - walk, drive, fly and film without the interfac
   pause, scrolllock, tab, backquote). Changes apply at the next key press.
 * Client only - nobody else on a server needs the mod.
 
-**Beta - not hidden yet:** the crosshair and the key hints. They are drawn outside the HUD tree; finding them is work in progress
+**0.1.1-beta (in testing):** F6 also hides the crosshair and the key hints (settings `crosshair=`, `hints=`).
 (the settings section `[probe]` holds two measuring switches for that - leave them at 0).
 
 ## Install
